@@ -91,6 +91,13 @@ class DefaultConfig(object):
     LLM_MAX_REQUESTS = 15
     LLM_MAX_TOKENS = 200_000
     LLM_SYSTEM_PROMPT = None
+    # Transcription config
+    TRANSCRIPTION_BACKEND = "openai"  # openai, groq, openrouter, local
+    TRANSCRIPTION_BASE_URL = None  # Override base URL for OpenAI-compatible APIs
+    WHISPER_MODEL = "whisper-1"  # Model name for transcription
+    OPENAI_API_KEY = None
+    GROQ_API_KEY = None
+    OPENROUTER_API_KEY = None
     VECTOR_EMBEDDING_MODEL = ""  # Model name for semantic search embeddings
     # If set, use remote OpenAI-compatible API instead of local model
     VECTOR_EMBEDDING_BASE_URL = None

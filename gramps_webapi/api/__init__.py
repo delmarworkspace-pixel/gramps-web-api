@@ -626,6 +626,12 @@ register_endpt(
     MediaOcrResource, "/media/<string:handle>/ocr", "media_ocr", tags=["Media"]
 )
 
+# Transcription
+from .resources.transcription import TranscriptionResource
+register_endpt(
+    TranscriptionResource, "/media/transcribe", "media_transcribe", tags=["Media"]
+)
+
 # Media export
 register_endpt(MediaArchiveResource, "/media/archive/", "media_archive", tags=["Media"])
 

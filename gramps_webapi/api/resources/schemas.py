@@ -2158,6 +2158,11 @@ class ChatResponseSchema(_Base):
     response = fields.Str(
         metadata={"description": "The assistant's answer."},
     )
+    structured = fields.Dict(
+        metadata={
+            "description": "Optional structured data (for extract/validate modes)."
+        },
+    )
     metadata = fields.Dict(
         metadata={
             "description": "Optional execution metadata (included when verbose=true)."
@@ -2168,6 +2173,14 @@ class ChatResponseSchema(_Base):
             "description": "Serialized full message history for multi-turn conversations. "
             "Pass back in subsequent requests as message_history_raw to preserve tool call context."
         },
+    )
+
+
+class TranscriptionResponseSchema(_Base):
+    """Response from the transcription endpoint."""
+
+    text = fields.Str(
+        metadata={"description": "The transcribed text."},
     )
 
 

@@ -96,6 +96,9 @@ def answer_with_agent(
     history: list | None = None,
     progress_callback: Callable[[str, str], None] | None = None,
     message_history_raw: str | None = None,
+    mode: str = "chat",
+    context: dict | None = None,
+    system_prompt_override: str | None = None,
 ):
     """Answer a prompt using Pydantic AI agent.
 
@@ -108,6 +111,9 @@ def answer_with_agent(
         progress_callback: Optional callback fired at the start of each tool call
         message_history_raw: Serialized message history from a previous response.
             When provided, takes precedence over history.
+        mode: Chat mode: 'chat', 'research', 'extract', 'validate'
+        context: Optional context dict with person_handle, person_gramps_id
+        system_prompt_override: Optional override for the system prompt
 
     Returns:
         AgentRunResult containing the response and metadata
@@ -119,17 +125,28 @@ def answer_with_agent(
     model_name = config.get("LLM_MODEL")
     base_url = config.get("LLM_BASE_URL")
     max_context_length = config.get("LLM_MAX_CONTEXT_LENGTH", 50000)
-    system_prompt_override = config.get("LLM_SYSTEM_PROMPT")
+    config_system_prompt = config.get("LLM_SYSTEM_PROMPT")
     max_requests = config.get("LLM_MAX_REQUESTS", 15)
     max_tokens = config.get("LLM_MAX_TOKENS", 200_000)
 
     if not model_name:
         raise ValueError("No LLM model specified")
 
+    # Use provided system_prompt_override, fall back to config, then default
+    effective_system_prompt = system_prompt_override or config_system_prompt
+
+    # Build context prefix for research mode
+    context_prefix = ""
+    if context:
+        person_id = context.get("person_gramps_id", "")
+        person_handle = context.get("person_handle", "")
+        if person_id:
+            context_prefix = f"\n\n[Context: Currently viewing person {person_id} (handle: {person_handle})]"
+
     agent = create_agent(
         model_name=model_name,
         base_url=base_url,
-        system_prompt_override=system_prompt_override,
+        system_prompt_override=effective_system_prompt,
     )
 
     deps = AgentDeps(
@@ -167,10 +184,13 @@ def answer_with_agent(
         total_tokens_limit=max_tokens,
     )
 
+    # Prepend context to prompt if available
+    final_prompt = f"{context_prefix}\n\n{prompt}" if context_prefix else prompt
+
     try:
-        logger.debug("Running Pydantic AI agent with prompt: '%s'", prompt)
+        logger.debug("Running Pydantic AI agent with prompt: '%s'", final_prompt)
         result = agent.run_sync(
-            prompt,
+            final_prompt,
             deps=deps,
             message_history=message_history,
             usage_limits=usage_limits,

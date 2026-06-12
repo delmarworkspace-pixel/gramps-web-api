@@ -50,12 +50,38 @@ class ChatMessageSchema(Schema):
     )
 
 
+class ChatContextSchema(Schema):
+    person_handle = fields.Str(
+        required=False,
+        metadata={"description": "Gramps handle of the person being researched."},
+    )
+    person_gramps_id = fields.Str(
+        required=False,
+        metadata={"description": "Gramps ID of the person being researched."},
+    )
+
+
 class ChatBodyArgs(Schema):
     """Body arguments for POST /chat/."""
 
     query = fields.Str(
         required=True,
         metadata={"description": "The chat prompt to answer."},
+    )
+    mode = fields.Str(
+        load_default="chat",
+        validate=validate.OneOf(["chat", "research", "extract", "validate"]),
+        metadata={
+            "description": "Chat mode: 'chat' (default Q&A), 'research' (web search + DB), "
+            "'extract' (NER from text), 'validate' (data consistency check)."
+        },
+    )
+    context = fields.Nested(
+        ChatContextSchema,
+        required=False,
+        metadata={
+            "description": "Optional context about the current person being viewed."
+        },
     )
     history = fields.List(
         fields.Nested(ChatMessageSchema),
@@ -113,6 +139,8 @@ class ChatResource(ProtectedResource):
                 tree=tree,
                 user_id=user_id,
                 query=args_json["query"],
+                mode=args_json.get("mode", "chat"),
+                context=args_json.get("context"),
                 include_private=include_private,
                 history=args_json.get("history"),
                 verbose=args_query["verbose"],
@@ -128,6 +156,8 @@ class ChatResource(ProtectedResource):
                 tree=tree,
                 user_id=user_id,
                 query=args_json["query"],
+                mode=args_json.get("mode", "chat"),
+                context=args_json.get("context"),
                 include_private=include_private,
                 history=args_json.get("history"),
                 verbose=args_query["verbose"],

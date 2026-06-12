@@ -735,6 +735,8 @@ def process_chat(
     user_id: str,
     query: str,
     include_private: bool,
+    mode: str = "chat",
+    context: dict | None = None,
     history: list | None = None,
     verbose: bool = False,
     message_history_raw: str | None = None,
@@ -770,6 +772,13 @@ def process_chat(
                 meta={"step": step, "tool": tool_name, "message": message},
             )
 
+    if mode == "extract":
+        return _process_extract(query, progress_callback)
+    if mode == "validate":
+        return _process_validate(
+            tree, user_id, include_private, context, progress_callback
+        )
+
     result = answer_with_agent(
         prompt=query,
         tree=tree,
@@ -778,6 +787,8 @@ def process_chat(
         history=history,
         progress_callback=progress_callback,
         message_history_raw=message_history_raw,
+        mode=mode,
+        context=context,
     )
 
     response_text = sanitize_answer(result.response.text or "")
@@ -792,3 +803,283 @@ def process_chat(
         response_dict["metadata"] = extract_metadata_from_result(result)
 
     return response_dict
+
+
+def _process_extract(
+    query: str,
+    progress_callback,
+) -> dict[str, Any]:
+    """Extract genealogical data from text using LLM."""
+    from gramps_webapi.api.llm import answer_with_agent, sanitize_answer
+
+    progress_callback("extract", "Extracting genealogical data from text...")
+
+    system_prompt = """You are a genealogical data extraction assistant.
+
+Extract all genealogical information from the provided text and return it as JSON.
+
+Return a JSON object with this exact structure:
+{
+  "items": [
+    {
+      "type": "Person|Event|Place|Family",
+      "confidence": 0.0-1.0,
+      "fields": [
+        {"label": "Field Name", "value": "extracted value"}
+      ]
+    }
+  ]
+}
+
+Rules:
+- Extract people (names, birth/death dates, places), events, places, and family relationships
+- Assign confidence scores based on how clearly the information is stated
+- For people, include: given name, surname, birth date, birth place, death date, death place
+- For events, include: type, date, place, description
+- For places, include: name, type, coordinates if available
+- Return ONLY the JSON object, no other text"""
+
+    result = answer_with_agent(
+        prompt=f"Extract genealogical data from this text:\n\n{query}",
+        tree="",
+        include_private=True,
+        user_id="",
+        history=None,
+        progress_callback=progress_callback,
+        mode="extract",
+        system_prompt_override=system_prompt,
+    )
+
+    response_text = sanitize_answer(result.response.text or "")
+
+    try:
+        import json
+
+        structured = json.loads(response_text)
+    except (json.JSONDecodeError, ValueError):
+        structured = {"items": []}
+
+    return {
+        "response": response_text,
+        "structured": structured,
+    }
+
+
+def _process_validate(
+    tree: str,
+    user_id: str,
+    include_private: bool,
+    context: dict | None,
+    progress_callback,
+) -> dict[str, Any]:
+    """Validate genealogical data consistency using LLM."""
+    from gramps_webapi.api.llm import answer_with_agent, sanitize_answer
+
+    progress_callback("validate", "Analyzing data for inconsistencies...")
+
+    person_gramps_id = context.get("person_gramps_id") if context else None
+
+    prompt = "Validate the genealogical data for consistency issues."
+    if person_gramps_id:
+        prompt += f" Focus on person {person_gramps_id} and their immediate family."
+
+    system_prompt = """You are a genealogical data validation assistant.
+
+Analyze the genealogical data for consistency issues and return a validation report as JSON.
+
+Return a JSON object with this exact structure:
+{
+  "score": 0-100,
+  "categories": [
+    {
+      "name": "Category Name",
+      "severity": "error|warning|info",
+      "issues": [
+        {
+          "severity": "error|warning|info",
+          "message": "Description of the issue",
+          "context": "Which person/event/place is affected",
+          "suggestion": "How to fix it (optional)"
+        }
+      ]
+    }
+  ]
+}
+
+Check for:
+- Chronological inconsistencies (child born before parent, death before birth)
+- Missing required fields (no birth date, no name)
+- Duplicate records
+- Age inconsistencies (lived too long/short)
+- Geographic inconsistencies
+- Relationship inconsistencies
+
+Return ONLY the JSON object, no other text."""
+
+    result = answer_with_agent(
+        prompt=prompt,
+        tree=tree,
+        include_private=include_private,
+        user_id=user_id,
+        history=None,
+        progress_callback=progress_callback,
+        mode="validate",
+        system_prompt_override=system_prompt,
+    )
+
+    response_text = sanitize_answer(result.response.text or "")
+
+    try:
+        import json
+
+        structured = json.loads(response_text)
+    except (json.JSONDecodeError, ValueError):
+        structured = {"score": 0, "categories": []}
+
+    return {
+        "response": response_text,
+        "structured": structured,
+    }
+
+
+@shared_task(bind=True)
+def process_transcription(
+    self,
+    tree: str,
+    user_id: str,
+    file_path: str,
+    filename: str,
+    language: str | None = None,
+) -> dict[str, Any]:
+    """Transcribe an audio or video file.
+
+    Supports multiple backends via TRANSCRIPTION_BACKEND config:
+    - "openai": OpenAI Whisper API (requires OPENAI_API_KEY)
+    - "groq": Groq Whisper (requires GROQ_API_KEY, free tier available)
+    - "openrouter": OpenRouter Whisper (requires OPENROUTER_API_KEY)
+    - "local": Local Whisper model (requires whisper Python package)
+    """
+    from flask import current_app
+
+    task_id = self.request.id
+    if task_id is not None:
+        self.update_state(
+            task_id=task_id,
+            state="PROGRESS",
+            meta={"step": 0, "tool": "", "message": "Transcribing audio..."},
+        )
+
+    config = current_app.config
+    backend = config.get("TRANSCRIPTION_BACKEND", "openai")
+
+    try:
+        if backend == "groq":
+            text = _transcribe_groq(config, file_path, language)
+        elif backend == "openrouter":
+            text = _transcribe_openrouter(config, file_path, language)
+        elif backend == "local":
+            text = _transcribe_local(file_path, language)
+        else:
+            # Default: OpenAI-compatible API (works with OpenAI, OpenRouter, etc.)
+            text = _transcribe_openai(config, file_path, language)
+
+        return {"text": text}
+
+    except Exception as e:
+        abort_with_message(500, f"Transcription failed: {str(e)}")
+
+
+def _transcribe_openai(config, file_path: str, language: str | None) -> str:
+    """Transcribe using OpenAI-compatible API."""
+    import openai
+
+    api_key = config.get("OPENAI_API_KEY")
+    base_url = config.get("TRANSCRIPTION_BASE_URL")  # Optional: for compatible APIs
+    model = config.get("WHISPER_MODEL", "whisper-1")
+
+    if not api_key:
+        abort_with_message(500, "API key not configured for transcription")
+
+    client = openai.OpenAI(api_key=api_key, base_url=base_url)
+
+    with open(file_path, "rb") as audio_file:
+        transcript = client.audio.transcriptions.create(
+            model=model,
+            file=audio_file,
+            language=language,
+        )
+
+    return transcript.text if hasattr(transcript, "text") else str(transcript)
+
+
+def _transcribe_groq(config, file_path: str, language: str | None) -> str:
+    """Transcribe using Groq API (fast, free tier available)."""
+    import openai
+
+    api_key = config.get("GROQ_API_KEY")
+    model = config.get("WHISPER_MODEL", "whisper-large-v3")
+
+    if not api_key:
+        abort_with_message(500, "Groq API key not configured")
+
+    client = openai.OpenAI(
+        api_key=api_key,
+        base_url="https://api.groq.com/openai/v1",
+    )
+
+    with open(file_path, "rb") as audio_file:
+        transcript = client.audio.transcriptions.create(
+            model=model,
+            file=audio_file,
+            language=language,
+        )
+
+    return transcript.text if hasattr(transcript, "text") else str(transcript)
+
+
+def _transcribe_openrouter(config, file_path: str, language: str | None) -> str:
+    """Transcribe using OpenRouter API."""
+    import openai
+
+    api_key = config.get("OPENROUTER_API_KEY")
+    model = config.get("WHISPER_MODEL", "openai/whisper-large-v3")
+
+    if not api_key:
+        abort_with_message(500, "OpenRouter API key not configured")
+
+    client = openai.OpenAI(
+        api_key=api_key,
+        base_url="https://openrouter.ai/api/v1",
+    )
+
+    with open(file_path, "rb") as audio_file:
+        transcript = client.audio.transcriptions.create(
+            model=model,
+            file=audio_file,
+            language=language,
+        )
+
+    return transcript.text if hasattr(transcript, "text") else str(transcript)
+
+
+def _transcribe_local(file_path: str, language: str | None) -> str:
+    """Transcribe using local Whisper model."""
+    try:
+        import whisper
+    except ImportError:
+        abort_with_message(
+            500,
+            "Local transcription requires 'pip install openai-whisper'",
+        )
+
+    model_name = "base"  # Options: tiny, base, small, medium, large
+    model = whisper.load_model(model_name)
+
+    result = model.transcribe(
+        file_path,
+        language=language,
+        fp16=False,  # Disable FP16 for CPU compatibility
+    )
+
+    return result.get("text", "")
+
